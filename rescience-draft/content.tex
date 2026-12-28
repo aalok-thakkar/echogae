@@ -1,0 +1,165 @@
+\emergencystretch=2em
+\section{Introduction}
+
+EchoGAE~\supercite{Alatawi2023EchoGAE} trains a two-layer graph autoencoder on a Twitter retweet graph, detects communities, and returns an Echo Chamber Score (ECS) per topic. A larger ECS is read as evidence that the conversation on that topic exhibits stronger echo-chamber structure. The original paper reports ECS values of $0.714$, $0.626$, $0.485$, and $0.465$ on gun control, abortion, Super Bowl, and SXSW (the South by Southwest festival), and argues that the polarising pair (gun control, abortion) scores higher than the non-polarising pair (Super Bowl, SXSW).
+
+This article reports the outcome of a reproduction of those four values using the released source, the released raw inputs, regenerated text features, and the released computation. Three findings organise the report. First, the released notebook stores ECS values of $0.628$, $0.622$, $0.562$, and $0.465$. These differ from the paper's table on three of the four topics and, as far as we have found, have not been discussed in the subsequent literature. Second, the notebook implements an average of per-user scores, while the paper's Equation~4 specifies an average of per-community scores. On graphs with unequal community sizes these give different quantities. Third, on SXSW at the released seed and architecture, ten fits give a user-average score of $0.467 \pm 0.007$, within one standard deviation of the paper's $0.465$; the same fits averaged by community give $0.655 \pm 0.006$. The reproduction therefore succeeds under the released code's averaging rule, and documents a definitional ambiguity between the paper's equation and the released implementation.
+
+Averaging per-point scores at the item level or at the cluster level is a long-standing distinction in cluster validation. The silhouette coefficient~\supercite{Rousseeuw1987} is widely reported as either a per-point mean or a per-cluster mean, under identical names, and the two differ whenever cluster sizes are unequal. Discussions of micro-versus-macro averaging in classification~\supercite{YangLiu1999} and in information retrieval~\supercite{Manning2008IR} raise the same point: both averages are well defined, and neither can stand in for the other unless the report says what the number counts. ECS inherits that structure through its silhouette-style construction. The ambiguity we document is an instance of this familiar measurement choice, and our reproduction protocol separates it from other pipeline differences.
+
+The reproduction is classified Rp (reproduction) in the ReScience sense~\supercite{RougierReScience2017}: same code, same raw inputs, with only the minimal patch needed to parameterise the fitting seed. A structural experiment retrains the released model on rewired graphs; we report it as a sensitivity check, not as a reproduction of the original paper's figures. The code, the pinned upstream manifest, the seed patch, and the per-topic results are public at \url{https://github.com/aalok-thakkar/echogae}. The reproduction covers the ECS column of the original Table~II only; the random walk controversy (RWC) and polarization index (PI) baselines, the reported $0.99$ correlation between ECS and PI, the ideology-detection results (Table~III), and the ablation without tweet text (Table~IV) are outside its scope.
+
+\section{The score and its two aggregations}
+\label{sec:score}
+
+Let $C(v)$ denote the community of user $v$, and let $d(u,v)$ be the Euclidean distance between the fitted representations of two users. For every user $v$, the released code computes
+\[
+a_v=\frac{1}{|C(v)|}\sum_{u\in C(v)}d(u,v), \qquad
+b_v=\min_{C\ne C(v)}\frac{1}{|C|}\sum_{u\in C}d(u,v),
+\]
+and, when another community exists and $\max(a_v,b_v)>0$,
+\[
+s_v=\frac{b_v-a_v+\max(a_v,b_v)}{2\max(a_v,b_v)}.
+\]
+Thus $s_v\in[0,1]$, with $s_v=\tfrac{1}{2}$ when $a_v=b_v>0$. For $n$ users partitioned into $K$ communities of sizes $n_k$ with within-community mean score $\bar s_k$, the two graph-level aggregations are
+\[
+S_{\mathrm{user}}=\sum_{k=1}^K \frac{n_k}{n}\,\bar s_k, \qquad
+S_{\mathrm{community}}=\frac{1}{K}\sum_{k=1}^K \bar s_k,
+\]
+with difference
+\[
+S_{\mathrm{community}}-S_{\mathrm{user}}=\sum_{k=1}^K\!\Big(\tfrac{1}{K}-\tfrac{n_k}{n}\Big)\bar s_k.
+\]
+The sign and magnitude of the difference depend on how community size and per-community mean covary across the partition.
+
+The paper's Equation~4 is written as $S_{\mathrm{community}}$, an average over communities; the released notebook (\texttt{ECS.evaluate}) computes $S_{\mathrm{user}}$. The paper and the notebook give both quantities the same name, ECS.
+
+Three arithmetic observations from the original paper are consistent with its reported values coming from $S_{\mathrm{user}}$. On gun control the paper reports per-community scores $0.739$ and $0.676$ with community sizes $3{,}984$ and $2{,}582$; the unweighted mean is $0.7075$, the size-weighted mean is $0.7142$, and the reported graph score is $0.714$. Accepting the rounding on the per-community scores, the size-weighted mean matches the reported value and the unweighted mean does not. On abortion the paper reports community scores of $0.6$ and $0.69$ for communities of $3{,}933$ and $1{,}154$ users; the size-weighted mean is $0.620$ and the unweighted mean $0.645$, against a reported $0.626$, so the reported value is closer to the size-weighted mean, though neither matches. On SXSW the paper's $0.465$ equals the notebook's stored value, which the notebook computes as $S_{\mathrm{user}}$; our fits give $0.467$ under $S_{\mathrm{user}}$ and $0.655$ under $S_{\mathrm{community}}$ (Section~\ref{sec:results}). The remaining mismatches between the paper's table and the notebook's stored values are discussed in Section~\ref{sec:residuals}.
+
+\section{Reproduction protocol}
+\label{sec:protocol}
+
+We fix the source and the raw inputs, regenerate text features, and separate fitting from community detection.
+
+\subsection{Pinned source and inputs}
+
+The EchoGAE release is pinned to commit \texttt{0626330}. The notebook, loader, score implementation, and tweet preprocessor we run match that snapshot byte for byte. All twelve shipped raw graph, tweet, and label files match the release's Git blob hashes. A seed-parameterisation patch exposes the fitting seed as an argument to the model function and is applied as a separate patch on top of the unchanged release source.
+
+The notebook explicitly sets the autoencoder's hidden and output widths to $20$ and $10$; the Python function, if called without those arguments, defaults to $100$ and $50$. We follow the notebook's explicit settings. A control run under the defaults is reported in Section~\ref{sec:residuals}. The original paper states none of the encoder widths, the number of epochs, the learning rate, the Louvain resolution, or the seeds; all are taken from the released notebook and code.
+
+The loader intersects each graph with users having text features and retains the largest connected component. On the four topics the processed graphs contain, in (users, edges), $(6{,}566, 14{,}322)$ on gun control, $(5{,}087, 10{,}572)$ on abortion, $(5{,}460, 8{,}732)$ on Super Bowl, and $(2{,}436, 5{,}325)$ on SXSW, matching the user and edge counts of the published Table~I.
+
+\subsection{Regenerated text features}
+\label{sec:features}
+
+The release ships cached Sentence-BERT (SBERT) embeddings. How they were produced (model revision, preprocessing, number of encoded tweets) is not documented. We regenerate the features from the shipped tweets with revision \texttt{1110a243} of the SBERT model \texttt{all-MiniLM-L6-v2}, averaging within users. The regenerated feature file hashes and the counts of encoded tweets are recorded in the artifact. The regenerated features agree closely with the cached ones: on every topic the median user's largest coordinate difference is below $3\times 10^{-8}$, and the lowest cosine similarity for any user is $0.9966$ (Super Bowl). The cached embeddings are used only for this comparison; all reported numbers use the regenerated features.
+
+Feeding the regenerated features through the unmodified upstream loader reproduces the graph edges, the ordered feature matrix, and the seed-$42$ Louvain partitions exactly. The score computation is checked against the upstream implementation, including its convention of including each vertex's zero within-community self-distance in $a_v$.
+
+\subsection{Crossed seed design}
+\label{sec:design}
+
+Fitting the autoencoder is independent of the Louvain partition used for scoring. We cross ten Louvain seeds ($42$--$51$, resolution $0.05$) with ten fitting seeds ($42$--$51$). Each of the ten fits produces one embedding per topic; each of the ten partitions produces one community assignment per topic; both graph-level averages are computed on every combination. The notebook's own configuration corresponds to the cell at Louvain seed $42$, fitting seed $42$.
+
+An ECS that requires a nearest-other community is undefined when the detected partition has a single community. A zero denominator in $\max(a_v,b_v)$ also leaves $s_v$ undefined. We record these cases as undefined and do not insert a value. On abortion, Louvain seed $50$ returns a single community, affecting $10$ of the $100$ seed pairs.
+
+\subsection{Environment}
+\label{sec:environment}
+
+All runs reported here use Python 3.13.2 on macOS 26.5.2, NetworkX 3.6.1, Torch 2.12.0, PyTorch Geometric 2.8.0.post1, NumPy 2.3.2, scikit-learn 1.8.0, and Sentence Transformers 5.1.0. Fitting uses the CPU with two Torch threads; feature encoding uses Apple's Metal Performance Shaders (MPS) backend. The release's \texttt{environment.yml} pins NetworkX $3.1$. A separate check repeats the ten Louvain partitions under NetworkX $3.1$ on the same fixed representations; they match the NetworkX $3.6.1$ partitions exactly.
+
+We also rebuilt a locked environment from scratch and ran one full $300$-epoch SXSW reference fit at seed $42$ in it. The reference fit matches the primary SXSW seed-$42$ representations exactly, as does an unmodified-model control under matched random states.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Reproduction}
+
+Table~\ref{tab:repro} reports both averages on all four topics across ten fits at the reference partition. The paired difference in the final column uses the same fitted representations under both rules; its only source is the weighting.
+
+\begin{table}[h!]
+\centering\small
+\begin{tabular}{lrrrrr}
+\hline\noalign{\smallskip}
+Topic & Paper & Notebook & User avg.\ & Community avg.\ & Difference \\
+\noalign{\smallskip}\hline\noalign{\smallskip}
+Gun control & $0.714$ & $0.628$ & $0.657\pm 0.028$ & $0.656\pm 0.027$ & $-0.001$ \\
+Abortion    & $0.626$ & $0.622$ & $0.619\pm 0.017$ & $0.644\pm 0.017$ & $+0.026$ \\
+Super Bowl  & $0.485$ & $0.562$ & $0.545\pm 0.011$ & $0.574\pm 0.024$ & $+0.029$ \\
+SXSW        & $0.465$ & $0.465$ & $0.467\pm 0.007$ & $0.655\pm 0.006$ & $+0.187$ \\
+\noalign{\smallskip}\hline
+\end{tabular}
+\caption{Reproduction. ``Paper'' is the value reported in Alatawi et al.\ (2023), Table~II. ``Notebook'' is the value stored in the released notebook output (cell at seed $42$). ``User avg.''\ and ``Community avg.''\ are the means $\pm$ standard deviations over ten fitting seeds at the reference partition. ``Difference'' is community minus user averaging, averaged across the same ten pairs.}
+\label{tab:repro}
+\end{table}
+
+Under $S_{\mathrm{user}}$, two topics reproduce the paper's value to within one standard deviation: SXSW ($0.467$ vs $0.465$) and abortion ($0.619$ vs $0.626$). Gun control and Super Bowl lie $0.057$ and $0.060$ from the paper's values, or $2.0$ and $5.7$ standard deviations, but within $0.03$ of the notebook's stored values. Under $S_{\mathrm{community}}$, three of the four topics agree with the user-average to within $0.03$; SXSW alone diverges by $+0.187$. Figure~\ref{fig:averaging} places the two averages, the ten per-fit values behind them, and the two reference records on the same axis.
+
+\begin{figure}[h!]
+\centering
+\includegraphics[width=\linewidth]{figure_averaging.pdf}
+\caption{Paired reproduction at Louvain seed $42$. For each topic, the ten per-fit $S_{\mathrm{user}}$ values (filled circles) and $S_{\mathrm{community}}$ values (open squares) share the same ten fitted representations; their means are shown with standard-deviation bars. The paper's Table~II value ($\times$) and the notebook's stored value ($+$) are drawn above and below each row for comparison. The user-average mean lies within one standard deviation of the paper's value on SXSW and abortion; on SXSW the community-average mean lies $0.19$ away.}
+\label{fig:averaging}
+\end{figure}
+
+The SXSW partition at Louvain seed $42$ contains five communities of sizes $1{,}568$, $712$, $85$, $54$, and $17$. Under $S_{\mathrm{user}}$ the largest contributes $64.4\%$ of the weight and the three smallest together contribute less than $7\%$. Under $S_{\mathrm{community}}$ each contributes $20\%$. The three smallest communities have the highest per-community mean scores across the ten fits ($0.77$ to $0.83$), while the largest two have means of $0.46$ and $0.40$. The identity $S_{\mathrm{community}}-S_{\mathrm{user}}=\sum_k(1/K-n_k/n)\bar s_k$ in Section~\ref{sec:score} then gives $+0.19$. On the other three topics the two averages stay within $0.03$ of each other. Gun control's two communities score almost alike ($0.660$ and $0.652$). Abortion's smaller community scores higher ($0.691$ against $0.597$), but with only two communities this moves the average by $+0.026$. Super Bowl's largest community holds $98\%$ of users, and its two small communities score $0.636$ and $0.541$, on either side of its $0.545$.
+
+\subsection{Cross-topic contrast}
+
+The original paper's polarising-minus-non-polarising contrast, $\tfrac{1}{2}(0.714+0.626)-\tfrac{1}{2}(0.485+0.465)$, is $+0.195$. The notebook-stored values give $+0.112$. Our reproduction, evaluated at the reference partition across ten fits, gives $+0.131$ under $S_{\mathrm{user}}$ and $+0.036$ under $S_{\mathrm{community}}$. The sign is positive under both rules; the magnitude under community averaging is roughly a quarter of the user-average magnitude.
+
+Evaluated across all $100$ seed pairs of the crossed design, $10$ pairs are undefined (one Louvain seed on abortion produces a single-community partition). Of the $90$ defined pairs, $S_{\mathrm{user}}$ gives a positive contrast at every pair; $S_{\mathrm{community}}$ reverses sign at $22$. The reversals fall on seven of the nine defined Louvain seeds, and $15$ of the $22$ fall on seeds $45$ and $47$. At those two seeds Super Bowl's partition has four communities, three of them with fewer than $40$ users, and its community-average score is about $0.67$, against $0.57$ at seed $42$. A sensitivity sweep over the Louvain resolution hyperparameter is left open; we do not claim the reported fractions generalise beyond resolution $0.05$. This seed-pair comparison was added to the protocol after the SXSW, Super Bowl, and abortion results were available and before the gun-control fits.
+
+\subsection{Variation decomposition}
+
+Within the $10\times 10$ crossed grid, the balanced-design decomposition attributes a share of the observed squared variation to fitting-seed effects, partition-seed effects, and their interaction. On gun control and abortion partition choice accounts for less than $0.1\%$ of the user-score variation: gun control splits into two Louvain communities at every seed, and abortion at every seed except the single-community seed of Section~\ref{sec:design}, which is left out of its decomposition. On Super Bowl partition choice accounts for $89.0\%$, and on SXSW for $91.8\%$. The complement is split between fitting and interaction. The finite-design decomposition applies to this seed grid and is not an inferential estimate over social populations.
+
+Super Bowl's reference partition is atypical. At the nine other Louvain seeds its ten-fit user-average means range from $0.462$ to $0.482$ (individual fits $0.445$ to $0.489$), closer to the paper's $0.485$, against $0.545$ at seed $42$. The Super Bowl gap to the paper's table in Section~\ref{sec:results} therefore depends on the partition.
+
+\subsection{Structural response}
+\label{sec:structural}
+
+Two rewiring operations change the graph while the seed-$42$ partition is held fixed. The \emph{closure-targeted} rewire uses double-edge swaps that preserve every user's degree and the number of neighbours each user has in every community of that partition. A swap is accepted only if it reduces the triangle count without introducing a duplicate edge or self-loop. The \emph{mixing} rewire preserves only per-user degree and permits community connections to change; it performs ten accepted swaps per original non-loop edge. Each condition draws five graph realisations and three fits per realisation. The encoder is retrained on every graph.
+
+On every graph the closure-targeted rewire removes all or nearly all triangles (SXSW keeps $36$ to $60$ of its $997$). On every graph the mixing rewire increases the cross-community edge fraction. The mean within-seed delta in $S_{\mathrm{user}}$ for mixing is $-0.155$, $-0.120$, $-0.079$, $-0.037$ on gun control, abortion, Super Bowl, SXSW; all twenty draws decrease. The mean within-seed delta for the closure-targeted rewire is $+0.007$, $-0.003$, $+0.013$, $+0.053$: small on gun control and abortion, but positive in all five draws on Super Bowl and SXSW, and on SXSW larger than the mixing effect. The retrained ECS falls with cross-community mixing on every topic; its response to triangle removal that preserves community-neighbour counts is small on three topics and positive on SXSW. The result is scoped to these graphs and this partition.
+
+\section{Discussion of residuals}
+\label{sec:residuals}
+
+Two differences remain between the reported, stored, and new values, and two protocol controls vary the encoder width and the user population.
+
+\subsection{Paper vs notebook}
+
+The paper's Table~II reports $0.714$, $0.626$, $0.485$, $0.465$. The notebook's stored outputs on the same release are $0.628$, $0.622$, $0.562$, $0.465$. Only SXSW matches. We do not know which execution produced the paper's table. Candidates include an earlier release, a different cached feature file, or hand-tabulation from intermediate values. The paper's gun-control per-community scores ($0.739$ and $0.676$) and sizes ($3{,}984$ and $2{,}582$) are consistent with $S_{\mathrm{user}}$ under rounded inputs, but the reported graph score of $0.714$ is higher than the notebook-stored $0.628$ on the same topic. The two numbers cannot be the same execution. The paper's Table~I community sizes also differ from the release's seed-$42$ partition on three topics: gun control $(3{,}984, 2{,}582)$ against $(3{,}985, 2{,}581)$, Super Bowl $(5{,}398, 39, 23)$ against $(5{,}346, 91, 23)$, and SXSW six communities $(1{,}532, 717, 85, 54, 34, 14)$ against five $(1{,}568, 712, 85, 54, 17)$. NetworkX $3.1$ gives the same five SXSW communities (Section~\ref{sec:environment}). The notebook's own gun-control community scores are $0.625$ and $0.632$, whereas its abortion community scores ($0.602$ and $0.690$) match the paper's text ($0.6$ and $0.69$). We report this discrepancy as unresolved and do not attribute it to a cause.
+
+\subsection{New executions vs notebook on Super Bowl}
+
+Our ten-fit user-average mean on Super Bowl is $0.545$, with a range of $0.532$ to $0.563$. The notebook-stored value is $0.562$, at the high end of our range but inside it. The difference is within the variation across fitting seeds. The regenerated and cached features agree closely (Section~\ref{sec:features}), so we do not attribute the difference to the feature files.
+
+\subsection{Encoder width}
+
+The notebook requests widths $20/10$; the function defaults to $100/50$. Across five matched fitting seeds, running at defaults instead of the notebook settings changes $S_{\mathrm{user}}$ by $-0.036$ on gun control, $-0.028$ on abortion, $-0.009$ on Super Bowl, and $+0.012$ on SXSW. The width control does not explain the paper-notebook gap on gun control (opposite sign to the gap), and we do not treat it as the mechanism behind the paper's historical table.
+
+\subsection{Population control}
+
+The protocol's domain control keeps feature-covered users outside the largest connected component as singleton communities, at Louvain seed $42$ and both encoder widths. On gun control it leaves both averages undefined, because $6$ users at widths $20/10$ and $4$ at widths $100/50$ have zero distances. On the other three topics both averages are defined; the results are in the artifact.
+
+\section{Downstream reporting}
+
+A systematic survey of how downstream work reports ECS values is outside the scope of this reproduction. The recommendation in Section~\ref{sec:conclusion} is motivated by the definitional ambiguity we document, not by a measured prevalence of unspecified reporting. Counting the citing papers that report an ECS value and checking whether each identifies its averaging rule is a useful follow-up; we list it as an open task in the companion repository.
+
+\section{Communication with the original authors}
+
+A draft of this reproduction, including the two-aggregation observation and the residual discrepancies, was sent to the original paper's corresponding author in advance of submission. Any reply will be reported in the revised version of this article.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Under the released code's averaging rule ($S_{\mathrm{user}}$), the reproduction matches the paper's SXSW and abortion values to within one standard deviation across ten fitting seeds. Gun control and Super Bowl are within $0.07$ of the paper's table but $2.0$ and $5.7$ standard deviations from it, and within $0.03$ of the notebook's stored values. The published cross-topic contrast $(+0.195)$ is recovered in direction $(+0.131)$ if not in magnitude. Classification: Rp.
+
+The reproduction also finds a definitional ambiguity: the paper's Equation~4 and the released notebook compute different quantities under the same name. The difference is small on three topics and large on SXSW. Under the paper's rule the cross-topic contrast changes sign in $22$ of the $90$ defined seed configurations. An ECS value cited in subsequent work should name its averaging rule.
+
+\section*{Code and data availability}
+
+Source code, pinned upstream commit, seed-parameterisation patch, regenerated feature manifests, environment lock, and per-topic result files are available at \url{https://github.com/aalok-thakkar/echogae}. A Zenodo mirror will be archived on acceptance for a citable DOI.
+

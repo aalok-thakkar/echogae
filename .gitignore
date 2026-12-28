@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+env/
+.ipynb_checkpoints/
+
+# Vendored upstream releases, cloned by scripts/setup.sh at a pinned commit.
+experiments/vendor/
+
+# Ephemeral local build state: isolated venv, regenerated feature caches,
+# saved fitted arrays. All of these are rebuilt by running the validation.
+experiments/build/
+experiments/validation/features/
+experiments/validation/artifacts/
+
+# LaTeX build artefacts, except the final paper PDF.
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+!rescience-draft/article.pdf
+
+# Auto-generated from rescience-draft/metadata.yaml by `make`.
+rescience-draft/metadata.tex
+
+# OS
+.DS_Store
